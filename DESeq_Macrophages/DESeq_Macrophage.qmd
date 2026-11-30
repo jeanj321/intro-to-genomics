@@ -145,13 +145,22 @@ head(raw_counts)
 
 ```{r}
 metadata_table <- read.delim("/project/spott/lizarraga/pacbio_analysis/macrophage_project/rna_seq/aligned/sample_names.txt", row.names = 1)
-rownames(metadata_table)
+clean_names <- str_trim(rownames(metadata_table))
+metadata_table$sample <- clean_names
+rownames(metadata_table) <- metadata_table$sample
+metadata_table$TIME <- factor(metadata_table$TIME)
+levels(metadata_table$TIME)
+```
+
+```{r}
+## rename the metadatatble so there is no space bar in the rownames
+
 ```
 
 ```{r}
 ## import data function
 import_counts <- function(paths, sample_name, skip = 4, col_select = c(1, 4)) {
-  count_tables <- lapply(paths, function(x) read_delim(x, skip = skip, col_names = FALSE, col_select = col_select))
+  count_tables <- lapply(paths, function(x) read_delim(x, delim = "\t", skip = skip, col_names = FALSE, col_select = col_select, show_col_types = FALSE))
   names(count_tables) <- sample_name
 
   stopifnot(all(sapply(count_tables, function(x) identical(count_tables[[1]]$X1, x$X1))))
@@ -160,4 +169,76 @@ import_counts <- function(paths, sample_name, skip = 4, col_select = c(1, 4)) {
 
   return(raw_counts)
 }
+```
+
+```{r}
+raw_counts <- import_counts(paths, sample_name)
+
+raw_counts[1:5,1:5]
+
+```
+
+## Check whether the samples occur in exactly the same order in both tables
+
+```{r}
+colnames(raw_counts)
+rownames(metadata_table)
+```
+
+```{r}
+all(rownames(metadata_table) == colnames(raw_counts))
+```
+
+```{r}
+raw_counts <- raw_counts[, match(rownames(metadata_table), colnames(raw_counts))]
+colnames(raw_counts)
+rownames(metadata_table)
+```
+
+```{r}
+all(rownames(metadata_table) == colnames(raw_counts))
+```
+
+# Pre-filtering
+
+## Low Counts
+
+```{r}
+## https://rdrr.io/bioc/edgeR/man/filterByExpr.html
+cat("number of genes before low counts filtering = ", nrow(raw_counts), "\n")
+keep <- filterByExpr(raw_counts, group = metadata_table$TIME)
+raw_counts <- raw_counts[keep,]
+cat("number of genes after low counts filtering = ", nrow(raw_counts))
+```
+
+## Convert ENSEMBL to SYMBOL
+
+```{r}
+## head(rownames(raw_counts))
+## head(grch38$ensgene)
+## str_remove(rownames(raw_counts),"\\..*") ## a dot is wild card? "\\. + ." >> we need just a dot. regular expression
+gene_anno <- data.frame(ensgene = str_remove(rownames(raw_counts),"\\..*")) %>%
+  left_join(grch38, by= "ensgene") %>%
+  distinct(symbol, .keep_all = TRUE) %>% # sometimes one ENSEMBL might have two different SYMBOLs or ENTREZ. It might happen where there are multiple isoforms of one gene etc. This makes sure that when an ENS is doubled, we only take the first observation.
+  rename(gene_start = start, gene_end = end, gene_strand = strand) # start/end/strand are reserved names in rowData (GRanges), so DESeq2 would error
+head(gene_anno)
+dim(gene_anno)
+```
+
+## Retain only protein coding genes
+
+```{r}
+unique(gene_anno$biotype)
+table(gene_anno$biotype)
+```
+
+Observations: ribosomal RNA depletion \>\> normal that the amount of rRNA is small
+
+lncRNA around 2000, since poly A capture is not implemented.
+
+```{r}
+gene_anno <- gene_anno %>%
+  filter(biotype == 'protein_coding') %>%
+  filter(!grepl("^MT-", symbol, ignore.case = TRUE)) # remove mitochondrial genes (MT- human, mt- mouse)
+dim(gene_anno)
 ```
